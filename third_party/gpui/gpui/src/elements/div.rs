@@ -18,13 +18,13 @@
 use crate::{
     Action, AnyDrag, AnyElement, AnyTooltip, AnyView, App, BackGestureEvent, Bounds, ClickEvent,
     DispatchPhase, Display, Element, ElementId, Entity, EntityId, ExternalDragPayload,
-    ExternalDragPayloadSource, FileDropEvent, FocusHandle, Global, GlobalElementId, Hitbox,
-    HitboxBehavior, HitboxId, InspectorElementId, IsZero, KeyContext, KeyDownEvent, KeyUpEvent,
-    KeyboardButton, KeyboardClickEvent, LayoutId, LongPressEvent, ModifiersChangedEvent,
-    MouseButton, MouseClickEvent, MouseDownEvent, MouseExitEvent, MouseMoveEvent,
-    MousePressureEvent, MouseUpEvent, OngoingScroll, Overflow, ParentElement, PinchEvent, Pixels,
-    Point, Render, ScrollEvent, SharedString, Size, Style, StyleRefinement, Styled, Task,
-    TooltipId, TouchPhase, Visibility, Window, WindowControlArea, point, px, size,
+    ExternalDragPayloadSource, FileDragPaths, FileDropEvent, FocusHandle, Global, GlobalElementId,
+    Hitbox, HitboxBehavior, HitboxId, InspectorElementId, IsZero, KeyContext, KeyDownEvent,
+    KeyUpEvent, KeyboardButton, KeyboardClickEvent, LayoutId, LongPressEvent,
+    ModifiersChangedEvent, MouseButton, MouseClickEvent, MouseDownEvent, MouseExitEvent,
+    MouseMoveEvent, MousePressureEvent, MouseUpEvent, OngoingScroll, Overflow, ParentElement,
+    PinchEvent, Pixels, Point, Render, ScrollEvent, SharedString, Size, Style, StyleRefinement,
+    Styled, Task, TooltipId, TouchPhase, Visibility, Window, WindowControlArea, point, px, size,
 };
 use collections::HashMap;
 use gpui_util::ResultExt;
@@ -664,6 +664,7 @@ impl Interactivity {
                 constructor(value.downcast_ref().unwrap(), offset, window, cx).into()
             }),
             external_payload: None,
+            external_payload_over_native_views: false,
         });
     }
 
@@ -676,6 +677,36 @@ impl Interactivity {
         resolver: impl Fn(&T, &mut Window, &mut App) -> Option<ExternalDragPayload> + 'static,
     ) where
         Self: Sized,
+        T: 'static,
+    {
+        self.set_external_drag_payload(resolver, false);
+    }
+
+    /// Registers a callback resolving the files to offer the platform for a drag started by this
+    /// element. Like [`Self::external_drag_payload`], but the drag is also handed to the platform
+    /// as soon as the pointer is over a native view no GPUI content covers, so the native view
+    /// can take the files as it would a drag from another app. Must be called after
+    /// [`Self::on_drag`], with the same dragged value type `T`.
+    pub fn external_file_drag_payload<T>(
+        &mut self,
+        resolver: impl Fn(&T, &mut Window, &mut App) -> Option<FileDragPaths> + 'static,
+    ) where
+        Self: Sized,
+        T: 'static,
+    {
+        self.set_external_drag_payload(
+            move |value: &T, window: &mut Window, cx: &mut App| {
+                resolver(value, window, cx).map(ExternalDragPayload::Files)
+            },
+            true,
+        );
+    }
+
+    fn set_external_drag_payload<T>(
+        &mut self,
+        resolver: impl Fn(&T, &mut Window, &mut App) -> Option<ExternalDragPayload> + 'static,
+        over_native_views: bool,
+    ) where
         T: 'static,
     {
         let Some(drag_listener) = self.drag_listener.as_mut() else {
@@ -693,6 +724,7 @@ impl Interactivity {
         drag_listener.external_payload = Some(Box::new(move |value, window, cx| {
             resolver(value.downcast_ref::<T>()?, window, cx)
         }));
+        drag_listener.external_payload_over_native_views = over_native_views;
     }
 
     /// Bind the given callback on the hover start and end events of this element. Note that the boolean
@@ -1724,6 +1756,21 @@ pub trait StatefulInteractiveElement: InteractiveElement {
         self
     }
 
+    /// Registers a callback resolving the files to offer the platform for a drag started by this
+    /// element, handed over when the pointer leaves the window or is over a native view.
+    /// The fluent API equivalent to [`Interactivity::external_file_drag_payload`].
+    fn external_file_drag_payload<T>(
+        mut self,
+        resolver: impl Fn(&T, &mut Window, &mut App) -> Option<FileDragPaths> + 'static,
+    ) -> Self
+    where
+        Self: Sized,
+        T: 'static,
+    {
+        self.interactivity().external_file_drag_payload(resolver);
+        self
+    }
+
     /// Bind the given callback on the hover start and end events of this element. Note that the boolean
     /// passed to the callback is true when the hover starts and false when it ends.
     /// Transitions caused by layout changes under a stationary mouse also invoke the callback.
@@ -1842,6 +1889,7 @@ pub(crate) struct DragListener {
     value: Arc<dyn Any>,
     render: Box<dyn Fn(&dyn Any, Point<Pixels>, &mut Window, &mut App) -> AnyView + 'static>,
     external_payload: Option<ExternalDragPayloadResolver>,
+    external_payload_over_native_views: bool,
 }
 
 type ExternalDragPayloadResolver =
@@ -3274,6 +3322,8 @@ impl Interactivity {
                                 cursor_offset,
                                 cursor_style: drag_cursor_style,
                                 external_payload_source,
+                                external_payload_over_native_views: listener
+                                    .external_payload_over_native_views,
                             });
                             pending_mouse_down.take();
                             window.refresh();

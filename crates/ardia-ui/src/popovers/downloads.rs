@@ -295,6 +295,7 @@ fn row(c: &Chrome, download: &Download) -> AnyElement {
             crate::primitives::file_drag::drags_file(
                 this,
                 &download.path,
+                download.file,
                 c.host
                     .file_icon(&download.path, crate::primitives::file_drag::FILE_DRAG_ICON),
             )

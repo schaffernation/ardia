@@ -4,17 +4,19 @@ use ardia_state::downloads::{Download, DownloadState};
 use ardia_state::windows::Popover;
 use ardia_state::{Action, DownloadId};
 use gpui::{
-    AppContext as _, InputEvent as _, Modifiers, MouseButton, MouseMoveEvent, MouseUpEvent,
-    TestAppContext, VisualTestContext,
+    AppContext as _, InputEvent as _, Modifiers, MouseButton, MouseMoveEvent, MouseUpEvent, Pixels,
+    Point, TestAppContext, VisualTestContext,
 };
 
+use crate::mock::HostCall;
+use crate::primitives::file_drag::PrivateFileDrag;
 use crate::tests::support::Browser;
 
 fn scratch(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("ardia-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("dir");
-    dir
+    std::fs::canonicalize(&dir).expect("canonical dir")
 }
 
 fn download(id: &str, path: &Path, state: DownloadState, start_time: f64) -> Download {
@@ -60,61 +62,63 @@ fn popover(browser: &Browser) -> Option<Popover> {
         .and_then(|w| w.chrome.popover.clone())
 }
 
-fn drag_from_button(
-    browser: &Browser,
-    cx: &mut TestAppContext,
-    release_on_button: bool,
-) -> Option<Vec<PathBuf>> {
-    let button = browser
+fn button(browser: &Browser, cx: &mut TestAppContext) -> Point<Pixels> {
+    browser
         .bounds(cx, "downloads-button")
-        .expect("the Downloads button shows");
-    let away = gpui::point(button.center().x + gpui::px(40.), button.center().y);
+        .expect("the Downloads button shows")
+        .center()
+}
+
+fn press_and_move_off_button(browser: &Browser, cx: &mut TestAppContext) -> Option<PathBuf> {
+    let at = button(browser, cx);
+    let away = gpui::point(at.x + gpui::px(40.), at.y);
     let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
-    visual.simulate_mouse_down(button.center(), MouseButton::Left, Modifiers::none());
-    let dragged = cx
-        .update_window(browser.handle.into(), |_, window, cx| {
-            window.dispatch_event(
-                MouseMoveEvent {
-                    position: away,
-                    pressed_button: Some(MouseButton::Left),
-                    modifiers: Modifiers::none(),
-                }
-                .to_platform_input(),
-                cx,
-            );
-            let dragged = cx
-                .active_drag_value::<gpui::ExternalPaths>()
-                .map(|paths| paths.paths().to_vec());
-            if release_on_button {
-                window.dispatch_event(
-                    MouseMoveEvent {
-                        position: button.center(),
-                        pressed_button: Some(MouseButton::Left),
-                        modifiers: Modifiers::none(),
-                    }
-                    .to_platform_input(),
-                    cx,
-                );
+    visual.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+    cx.update_window(browser.handle.into(), |_, window, cx| {
+        window.dispatch_event(
+            MouseMoveEvent {
+                position: away,
+                pressed_button: Some(MouseButton::Left),
+                modifiers: Modifiers::none(),
             }
-            window.dispatch_event(
-                MouseUpEvent {
-                    position: if release_on_button {
-                        button.center()
-                    } else {
-                        away
-                    },
-                    button: MouseButton::Left,
-                    modifiers: Modifiers::none(),
-                    click_count: 1,
-                }
-                .to_platform_input(),
-                cx,
-            );
-            dragged
-        })
-        .expect("open");
+            .to_platform_input(),
+            cx,
+        );
+        cx.active_drag_value::<PrivateFileDrag>()
+            .map(|drag| drag.0.clone())
+    })
+    .expect("open")
+}
+
+fn release_at(browser: &Browser, cx: &mut TestAppContext, position: Point<Pixels>) {
+    cx.update_window(browser.handle.into(), |_, window, cx| {
+        window.dispatch_event(
+            MouseMoveEvent {
+                position,
+                pressed_button: Some(MouseButton::Left),
+                modifiers: Modifiers::none(),
+            }
+            .to_platform_input(),
+            cx,
+        );
+        window.dispatch_event(
+            MouseUpEvent {
+                position,
+                button: MouseButton::Left,
+                modifiers: Modifiers::none(),
+                click_count: 1,
+            }
+            .to_platform_input(),
+            cx,
+        );
+    })
+    .expect("open");
     cx.run_until_parked();
-    dragged
+}
+
+fn still_dragging(browser: &Browser, cx: &mut TestAppContext) -> bool {
+    cx.update_window(browser.handle.into(), |_, _, cx| cx.has_active_drag())
+        .expect("open")
 }
 
 #[gpui::test]
@@ -137,10 +141,25 @@ fn the_downloads_button_drags_out_the_newest_finished_file(cx: &mut TestAppConte
     );
     let tabs_before = browser.state().tabs.len();
     assert_eq!(
-        drag_from_button(&browser, cx, true),
-        Some(vec![newest]),
+        press_and_move_off_button(&browser, cx),
+        Some(newest.clone()),
         "the circle drags the newest download's file"
     );
+    assert!(
+        crate::primitives::file_drag::outbound(&newest).is_none(),
+        "nothing is offered before the file is checked off the UI thread"
+    );
+    cx.run_until_parked();
+    assert!(
+        still_dragging(&browser, cx),
+        "the checked file keeps dragging"
+    );
+    assert_eq!(
+        crate::primitives::file_drag::outbound(&newest).map(|files| files.entries().to_vec()),
+        Some(vec![(newest.clone(), false)])
+    );
+    let at = button(&browser, cx);
+    release_at(&browser, cx, at);
     assert_eq!(
         browser.state().tabs.len(),
         tabs_before,
@@ -172,36 +191,87 @@ fn the_downloads_button_does_not_drag_an_unfinished_newest_download(cx: &mut Tes
         cx,
         download("busy", &partial, DownloadState::Downloading, 2_000.0),
     );
-    assert_eq!(drag_from_button(&browser, cx, false), None);
+    assert_eq!(press_and_move_off_button(&browser, cx), None);
+    let at = button(&browser, cx);
+    release_at(&browser, cx, at);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[gpui::test]
-fn the_downloads_button_does_not_drag_a_deleted_file(cx: &mut TestAppContext) {
+fn a_file_deleted_after_the_button_drew_stops_the_drag_and_disarms_it(cx: &mut TestAppContext) {
     let dir = scratch("button-drag-gone");
-    let gone = dir.join("gone.png");
+    let file = dir.join("gone.png");
+    std::fs::write(&file, b"png").expect("file");
     let browser = Browser::open(cx);
     add(
         &browser,
         cx,
-        download("gone", &gone, DownloadState::Finished, 1_000.0),
+        download("gone", &file, DownloadState::Finished, 1_000.0),
     );
-    assert_eq!(drag_from_button(&browser, cx, false), None);
+    std::fs::remove_file(&file).expect("delete");
+    assert_eq!(
+        press_and_move_off_button(&browser, cx),
+        Some(file.clone()),
+        "the drag starts before the file is checked"
+    );
+    cx.run_until_parked();
+    assert!(
+        !still_dragging(&browser, cx),
+        "the check stops the drag once the file is gone"
+    );
+    assert!(crate::primitives::file_drag::outbound(&file).is_none());
+    let at = button(&browser, cx);
+    release_at(&browser, cx, at);
+    browser.redraw(cx);
+    assert_eq!(
+        press_and_move_off_button(&browser, cx),
+        None,
+        "the circle no longer drags a file it found gone"
+    );
+    release_at(&browser, cx, at);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-#[test]
-fn a_file_deleted_mid_drag_never_leaves_the_window() {
-    let dir = scratch("button-drag-vanish");
-    let file = dir.join("vanish.png");
-    std::fs::write(&file, b"png").expect("file");
-    let paths = crate::primitives::file_drag::dragged_file(&file.to_string_lossy())
-        .expect("a finished download's path drags");
-    assert!(crate::primitives::file_drag::outbound(&paths).is_some());
-    std::fs::remove_file(&file).expect("delete");
-    assert!(
-        crate::primitives::file_drag::outbound(&paths).is_none(),
-        "the platform is offered nothing once the file is gone"
+#[gpui::test]
+fn a_file_dropped_on_the_downloads_button_from_another_app_still_reaches_the_window(
+    cx: &mut TestAppContext,
+) {
+    let dir = scratch("button-drop-through");
+    let extension = dir.join("extension.crx");
+    std::fs::write(&extension, b"crx").expect("file");
+    let browser = Browser::open(cx);
+    add(
+        &browser,
+        cx,
+        download("ext", &extension, DownloadState::Finished, 1_000.0),
+    );
+    let at = button(&browser, cx);
+    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    visual.simulate_event(gpui::FileDropEvent::Entered {
+        position: at,
+        paths: gpui::ExternalPaths(smallvec::smallvec![extension.clone()]),
+    });
+    visual.simulate_event(gpui::FileDropEvent::Pending { position: at });
+    visual.simulate_event(gpui::FileDropEvent::Submit { position: at });
+    visual.run_until_parked();
+    let installed: Vec<String> = browser
+        .host
+        .calls()
+        .iter()
+        .filter_map(|call| match call {
+            HostCall::InstallCrx { path, .. } => Some(path.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        installed,
+        vec![extension.to_string_lossy().into_owned()],
+        "the window's own drop handler still gets the file"
+    );
+    assert_eq!(
+        popover(&browser),
+        None,
+        "an outside drop never toggles the panel"
     );
     let _ = std::fs::remove_dir_all(&dir);
 }

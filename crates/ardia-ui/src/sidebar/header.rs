@@ -435,18 +435,18 @@ pub fn downloads_button(c: &Chrome) -> AnyElement {
             |this, newest| {
                 let emit = c.emit.clone();
                 let window_id = c.window.id.clone();
-                let own = std::path::PathBuf::from(&newest.path);
-                crate::primitives::file_drag::drags_file(
+                crate::primitives::file_drag::drags_file_privately(
                     this,
                     &newest.path,
+                    newest.file,
                     c.host
                         .file_icon(&newest.path, crate::primitives::file_drag::FILE_DRAG_ICON),
                 )
-                .on_drop(move |paths: &gpui::ExternalPaths, window, cx| {
-                    if paths.paths() == std::slice::from_ref(&own) {
+                .on_drop(
+                    move |_: &crate::primitives::file_drag::PrivateFileDrag, window, cx| {
                         toggle_downloads_panel(&emit, &window_id, open, true, window, cx);
-                    }
-                })
+                    },
+                )
             },
         )
         .child(icon(

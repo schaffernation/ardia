@@ -2241,12 +2241,13 @@
     {
       "id": "rust-external-drop:ardia-ui/src/primitives/file_drag.rs",
       "source": "other-app",
-      "guard": "Outbound only: dragging a finished download out of the downloads panel or page hands another app the file paths the downloads list already holds; outbound keeps only paths that still exist and nothing another app sends is read here",
+      "guard": "Outbound only: dragging a finished download out of the Downloads circle, panel or page hands another app or a web page the file path the downloads list already holds. dragged_file takes only absolute paths with no . or .. segment; when the drag starts verified_file checks off the UI thread that the path is a regular file and not a symlink, that it is the file the download recorded (same device and inode) or, with nothing recorded, that no folder on the way is a symlink; outbound offers the path only once that check passed, and a failed check stops the drag. The circle drags its own PrivateFileDrag type, so it never takes another app's file drop. Nothing another app sends is read here",
       "checks": [
         "crates/ardia-ui/src/primitives/file_drag.rs#pub fn outbound",
-        "crates/ardia-ui/src/primitives/file_drag.rs#pub fn dragged_file"
+        "crates/ardia-ui/src/primitives/file_drag.rs#pub fn dragged_file",
+        "crates/ardia-ui/src/primitives/file_drag.rs#pub fn verified_file"
       ],
-      "count": 7
+      "count": 3
     },
     {
       "id": "phone-sync:loginMirror",

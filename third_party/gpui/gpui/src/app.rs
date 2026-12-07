@@ -3849,6 +3849,10 @@ pub struct AnyDrag {
     /// Resolves the payload to offer the platform if the drag leaves the window.
     /// Invoked at most once per drag gesture, at promotion time.
     pub external_payload_source: Option<ExternalDragPayloadSource>,
+
+    /// Whether the drag is handed to the platform as soon as the pointer is over a native view,
+    /// not only when it leaves the window. Set for file drags.
+    pub external_payload_over_native_views: bool,
 }
 
 /// Lazily resolves the payload handed to the platform when an internal drag is

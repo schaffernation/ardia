@@ -2181,11 +2181,13 @@ mod tests {
     struct DragOverNativeView {
         native_view: NativeView,
         payload: crate::ExternalDragPayload,
+        resolved: Rc<Cell<usize>>,
     }
 
     impl Render for DragOverNativeView {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             let payload = self.payload.clone();
+            let resolved = self.resolved.clone();
             div()
                 .size_full()
                 .child(
@@ -2196,7 +2198,17 @@ mod tests {
                         .left_0()
                         .size(px(50.))
                         .on_drag((), |_, _, _, cx| cx.new(|_| crate::Empty))
-                        .external_drag_payload(move |_: &(), _, _| Some(payload.clone())),
+                        .map(move |source| match payload {
+                            crate::ExternalDragPayload::Files(files) => source
+                                .external_file_drag_payload(move |_: &(), _, _| {
+                                    resolved.set(resolved.get() + 1);
+                                    Some(files.clone())
+                                }),
+                            text => source.external_drag_payload(move |_: &(), _, _| {
+                                resolved.set(resolved.get() + 1);
+                                Some(text.clone())
+                            }),
+                        }),
                 )
                 .child(
                     div()
@@ -2215,11 +2227,17 @@ mod tests {
     ) -> (
         WindowHandle<DragOverNativeView>,
         crate::platform::TestWindow,
+        Rc<Cell<usize>>,
     ) {
         use crate::{InputEvent as _, MouseDownEvent, MouseMoveEvent};
-        let window = cx.add_window(|window, cx| DragOverNativeView {
-            native_view: new_native_view(window, cx),
-            payload,
+        let resolved = Rc::new(Cell::new(0));
+        let window = cx.add_window({
+            let resolved = resolved.clone();
+            move |window, cx| DragOverNativeView {
+                native_view: new_native_view(window, cx),
+                payload,
+                resolved,
+            }
         });
         let platform_window = cx.test_window(window.into());
         platform_window.set_start_external_drag_result(true);
@@ -2249,7 +2267,7 @@ mod tests {
                 assert!(cx.has_active_drag(), "the drag starts inside the window");
             })
             .unwrap();
-        (window, platform_window)
+        (window, platform_window, resolved)
     }
 
     fn drag_to(
@@ -2276,10 +2294,11 @@ mod tests {
     #[gpui::test]
     fn a_file_drag_hands_off_to_the_platform_over_a_native_view(cx: &mut TestAppContext) {
         let path = std::path::PathBuf::from("/tmp/report.pdf");
-        let (window, platform_window) = drag_toward_native_view(
+        let (window, platform_window, resolved) = drag_toward_native_view(
             cx,
             crate::ExternalDragPayload::Files(crate::FileDragPaths::new([(path.clone(), false)])),
         );
+        assert_eq!(resolved.get(), 0);
         assert!(
             platform_window.external_drag_files().is_empty(),
             "over GPUI content the drag stays inside"
@@ -2295,10 +2314,15 @@ mod tests {
 
     #[gpui::test]
     fn a_text_drag_over_a_native_view_waits_for_the_window_edge(cx: &mut TestAppContext) {
-        let (window, platform_window) =
+        let (window, platform_window, resolved) =
             drag_toward_native_view(cx, crate::ExternalDragPayload::Text("hello".into()));
         drag_to(cx, window, point(px(150.), px(50.)));
         assert!(platform_window.external_drag_texts().is_empty());
+        assert_eq!(
+            resolved.get(),
+            0,
+            "a text drag is never asked for its payload over a native view"
+        );
         window
             .update(cx, |_, _, cx| {
                 assert!(cx.has_active_drag(), "the drag is still GPUI's")
@@ -2309,5 +2333,6 @@ mod tests {
             platform_window.external_drag_texts(),
             vec!["hello".to_owned()]
         );
+        assert_eq!(resolved.get(), 1);
     }
 }
